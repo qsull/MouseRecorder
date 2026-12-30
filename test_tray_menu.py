@@ -1,10 +1,8 @@
-"""Windows tray menu construction regression checks (no listener is started)."""
-import os
+"""Tray menu construction regression checks (no listener is started)."""
 import unittest
 from unittest.mock import patch
 
 
-@unittest.skipUnless(os.name == "nt", "Windows-only tray backend")
 class TrayMenuTests(unittest.TestCase):
     def test_constructs_all_menu_callbacks(self):
         from tray_recorder import App

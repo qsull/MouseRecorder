@@ -1,12 +1,14 @@
 # Mouse Recorder
 
-Windows system-tray mouse recorder. Starts **paused** every time. No auto-start,
+Cross-platform (Windows & Linux) system-tray mouse recorder. Starts **paused** every time. No auto-start,
 network upload, keystrokes, screenshots, clipboard, or application/window names.
 
 ## First run on a new PC
 
 Recordings and generated exports are local data and are not included in the
 repository. The application creates their folders when needed.
+
+### Windows
 
 1. Place this folder wherever you like. Any folder works;
    everything the recorder writes stays inside it (`recordings\`,
@@ -16,13 +18,35 @@ repository. The application creates their folders when needed.
    folder came from another PC.
 3. Double-click `Launch Recorder.bat`.
 
+### Linux (X11 and Wayland)
+
+1. Run `./setup.sh` once (requires Python 3.10+ and internet). It creates
+   `.venv` with `--system-site-packages` so system GTK/AppIndicator bindings
+   (`PyGObject`) work for the tray icon.
+2. Run `./launch.sh` to start the tray recorder, or `./compile_flows.sh` to
+   compile recordings and generate `FlowTemplates.java`.
+
+Notes for Linux:
+* **System tray:** install `libayatana-appindicator` (or `libappindicator3`) and
+  Python GObject bindings if the tray icon does not appear.
+* **Dialogs & opening files:** uses `tkinter` when installed, or falls back to
+  `zenity`. Folders and HTML reports open with `xdg-open` (falling back to the
+  default browser for HTML reports).
+* **X11:** uses `pynput` directly for absolute desktop coordinates.
+* **Wayland:** automatically uses `evdev` for system-wide capture across native
+  Wayland and XWayland windows when your user is in the `input` group
+  (`sudo usermod -aG input "$USER"`, then log out and back in). Because `evdev`
+  reports relative deltas rather than compositor coordinates, cursor position is
+  accumulated from the initial pointer position and clamped to desktop bounds.
+  Set `MOUSE_RECORDER_BACKEND=pynput` or `MOUSE_RECORDER_BACKEND=evdev` to
+  override automatic selection.
+
 Never move `.venv` between PCs: it records an absolute path to the Python that
 created it. If a window says `No Python at 'C:\Users\...'`, delete `.venv` and
-run `Setup.bat` again. `Launch Recorder.bat` now checks this and tells you
-instead of failing silently.
+run `Setup.bat` (or `./setup.sh`) again.
 
 `upload_data.py` is intentionally not part of this copy, so `Compile Flows.bat`
-compiles and generates the Java file but uploads nothing.
+and `./compile_flows.sh` compile and generate the Java file but upload nothing.
 
 ## Use
 

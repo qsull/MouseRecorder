@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 recorder.log
+.recorder.lock
 recorder-settings.json
 recordings/
 microbot-exports/

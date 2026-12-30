@@ -1,5 +1,4 @@
-"""Visible, opt-in Windows tray recorder. Captures mouse input only."""
-import ctypes
+"""Visible, opt-in cross-platform tray recorder. Captures mouse input only."""
 import json
 import logging
 import os
@@ -8,7 +7,6 @@ import threading
 from pathlib import Path
 
 from PIL import Image, ImageDraw
-from pynput import mouse
 import pystray
 
 from recording import Recording
@@ -18,6 +16,15 @@ from generate_java import generate as generate_java, OUTPUT_JAVA
 from analyze_recordings import analyze, write_outputs
 from profile_install import activate_profile, ensure_current_analysis, set_apply_shape
 from import_microbot import import_microbot
+from platform_support import (
+    SingleInstanceLock,
+    create_mouse_listener,
+    desktop_metadata as _platform_desktop_metadata,
+    enable_dpi_awareness,
+    open_path,
+    run_dialog_with_backend,
+    show_alert,
+)
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "recordings"
@@ -74,13 +81,8 @@ def clip_point(area, x, y):
     return x - left, y - top
 
 
-def desktop_metadata():
-    user32 = ctypes.windll.user32
-    return {"desktop": {
-        "x": user32.GetSystemMetrics(76), "y": user32.GetSystemMetrics(77),
-        "width": user32.GetSystemMetrics(78), "height": user32.GetSystemMetrics(79),
-    }, "platform": "Windows", "capture": ["move", "click", "scroll"],
-        "sampling": "all mouse callbacks delivered by pynput; no artificial resampling"}
+def desktop_metadata(backend="pynput"):
+    return _platform_desktop_metadata(backend=backend)
 
 
 def tray_image(active):
@@ -102,9 +104,11 @@ class App:
         self._analysis_busy = False
         self.area = load_area()
         self._skipped = 0
-        self.listener = mouse.Listener(on_move=self.on_move,
-                                       on_click=self.on_click,
-                                       on_scroll=self.on_scroll)
+        self.listener, self.input_backend = create_mouse_listener(
+            on_move=self.on_move,
+            on_click=self.on_click,
+            on_scroll=self.on_scroll,
+        )
         self.icon = pystray.Icon("MouseRecorder", tray_image(False),
                                  "Mouse Recorder — PAUSED", menu=pystray.Menu(
             pystray.MenuItem("Start recording", lambda icon, item: self.start(icon, item),
@@ -161,7 +165,7 @@ class App:
             if self.recording or self._analysis_busy:
                 return
             try:
-                metadata = desktop_metadata()
+                metadata = desktop_metadata(backend=self.input_backend)
                 if self.area:
                     metadata["capture_area"] = {"origin": [self.area[0], self.area[1]],
                                                 "width": self.area[2], "height": self.area[3],
@@ -244,7 +248,11 @@ class App:
 
     def open_folder(self, icon=None, item=None):
         DATA.mkdir(parents=True, exist_ok=True)
-        os.startfile(str(DATA))
+        try:
+            open_path(DATA)
+        except Exception as exc:
+            logging.exception("Cannot open recordings folder")
+            self.icon.notify(str(exc), "Mouse Recorder")
 
     def export_last(self, icon=None, item=None):
         try:
@@ -262,30 +270,23 @@ class App:
 
     def open_microbot_folder(self, icon=None, item=None):
         MICROBOT_EXPORTS.mkdir(parents=True, exist_ok=True)
-        os.startfile(str(MICROBOT_EXPORTS))
+        try:
+            open_path(MICROBOT_EXPORTS)
+        except Exception as exc:
+            logging.exception("Cannot open MicroBot exports folder")
+            self.icon.notify(str(exc), "Mouse Recorder")
 
     def _run_dialog(self, title, body):
-        """Run a Tk dialog on its own thread; a missing/broken Tk must not crash the app."""
+        """Run a dialog on its own thread; a missing/broken backend must not crash the app."""
         def run():
-            root = None
             try:
-                import tkinter as tk
-                from tkinter import filedialog, messagebox, simpledialog
-                root = tk.Tk()
-                root.withdraw()
-                body(root, messagebox, filedialog, simpledialog)
+                run_dialog_with_backend(body)
             except Exception as exc:
                 logging.exception("%s failed", title)
                 try:
                     self.icon.notify(str(exc), title + " failed")
                 except Exception:
                     logging.exception("Cannot notify failure")
-            finally:
-                if root is not None:
-                    try:
-                        root.destroy()
-                    except Exception:
-                        logging.exception("Cannot close dialog")
         threading.Thread(target=run, daemon=True).start()
 
     def export_canvas(self, icon=None, item=None):
@@ -416,7 +417,7 @@ class App:
                 output = MICROBOT_EXPORTS / "activities" / tag if tag else MICROBOT_EXPORTS
                 write_outputs(report, samples, output)
                 path = output / "mouse-report.html"
-                os.startfile(str(path))
+                open_path(path)
                 self.icon.notify("Analysis complete. Report opened.", "Mouse Recorder")
             except Exception as exc:
                 logging.exception("Analysis failed")
@@ -453,20 +454,11 @@ class App:
 
 
 def main():
-    # Keep callback coordinates consistent across mixed-DPI monitors.
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except (AttributeError, OSError):
-        ctypes.windll.user32.SetProcessDPIAware()
-    # A named mutex prevents accidental duplicate recorder instances.
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
-    handle = kernel32.CreateMutexW(None, False, "Local\\MouseRecorderTray")
-    if not handle:
-        raise ctypes.WinError()
-    if kernel32.GetLastError() == 183:
-        ctypes.windll.user32.MessageBoxW(None, "Mouse Recorder is already in the system tray.",
-                                        "Mouse Recorder", 0x40)
+    enable_dpi_awareness()
+    # A lock prevents accidental duplicate recorder instances.
+    lock = SingleInstanceLock(ROOT / ".recorder.lock")
+    if not lock.acquire():
+        show_alert("Mouse Recorder", "Mouse Recorder is already in the system tray.")
         return
     logging.basicConfig(filename=ROOT / "recorder.log", level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
@@ -474,11 +466,9 @@ def main():
         App().run()
     except Exception:
         logging.exception("Recorder stopped")
-        ctypes.windll.user32.MessageBoxW(None, "Recorder stopped. See recorder.log for details.",
-                                        "Mouse Recorder", 0x10)
+        show_alert("Mouse Recorder", "Recorder stopped. See recorder.log for details.", error=True)
     finally:
-        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-        kernel32.CloseHandle(handle)
+        lock.release()
 
 
 if __name__ == "__main__":
